@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ja">
+    <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chat App</title>
+    <style>
+        .chat {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        }
+        .messages {
+        flex: 1;
+        overflow-y: auto;
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        }
+        .form {
+        display: flex;
+        }
+        .input {
+        flex: 1;
+        padding: 10px;
+        border: 1px solid #ccc;
+        }
+        .submit {
+        padding: 10px;
+        border: 1px solid #ccc;
+        background: #eee;
+        cursor: pointer;
+        }
+    </style>
+    </head>
+    <body>
+    <div class="chat">
+        <ul class="messages"></ul>
+        <form class="form">
+        <input class="input" autocomplete="off" />
+        <button class="submit">Send</button>
+        </form>
+    </div>
+
+    <canvas
+        id="canvas"
+        width="600"
+        height="600"
+        style="border: solid 1px black"
+    ></canvas>
+
+    <label>
+        color:<input type="color" id="penColor" value="#000000">
+    </label>
+
+    <label>
+        lineWidth:<input type="range" id="penWidth" min="1" max="20" value="2">
+    </label>
+
+    <span id="widthValue">2</span>px
+
+    <button id="ocrBtn">文字認識</button>
+    <button id="changeNameBtn">名前変更</button>
+    <button id="clearBtn">クリア</button>
+    <button id="sendCanvasBtn">絵の送信</button>
+
+    <!--Tesseract.js-->
+    <script src="https://unpkg.com/tesseract.js@5/dist/tesseract.min.js"></script>
+
+    <script>
+        function main() {
+        const host = location.origin.replace(/^http/, 'ws')
+        const ws = new WebSocket(host + '/ws')
+        const myId = self.crypto.randomUUID().substr(0, 8)
+
+        let username = localStorage.getItem('username')
+        if(!username) {
+            username = prompt("名前を入力してください") || "ゲスト"
+            localStorage.setItem('username', username)
+        }
+
+        document.getElementById('changeNameBtn').onclick = () => {
+            const newName = prompt("新しい名前を入力してください")
+
+            if (newName) {
+                username = newName
+                localStorage.setItem('username', newName)
+            }
+        }
+
+        const canvas = document.getElementById('canvas')
+        const ctx = canvas.getContext('2d')
+
+        //color, stroke
+        const penColor = document.getElementById('penColor')
+        const penWidth =document.getElementById('penWidth')
+        const widthValue = document.getElementById('widthValue')
+
+        //線の太さの更新
+        penWidth.addEventListener('input', () => {
+            widthValue.textContent = penWidth.value
+        })
+
+        const clearBtn = document.getElementById('clearBtn')
+
+        clearBtn.addEventListener('click', () => {
+            ctx.clearRect(0, 0, canvas.width, canvas.height)
+        })
+
+        const imageData = canvas.toDataURL('image/png')
+        document.getElementById('sendCanvasBtn').onclick = () => {
+            const imageData = canvas.toDataURL('image/png')
+
+            ws.send(JSON.stringify({
+                id: myId,
+                username,
+                image: imageData,
+                type: 'image'
+            }))
+        }
+
+        //ocr
+        const ocrBtn = document.getElementById('ocrBtn')
+
+        ocrBtn.addEventListener('click', async () => {
+            const input = document.querySelector('.input')
+
+            try {
+                const result = await Tesseract.recognize(canvas, 'jpn')
+                const recognizedText = result.data.text.trim()
+
+                input.value += recognizedText
+                input.focus()
+            } catch (err) {
+                console.error(err)
+                alert('文字認識に失敗しました')
+            }
+        })
+
+        let drawing = false
+
+        canvas.addEventListener('mousedown', (e) => {
+            sendDrawingEvent(e.offsetX, e.offsetY, 'mousedown')
+        })
+
+        function mousedown() {
+            drawing = true
+            ctx.strokeStyle = penColor.value
+            ctx.lineWidth = penWidth.value
+
+            ctx.beginPath()
+        }
+
+        canvas.addEventListener('mousemove', (e) => {
+            if (drawing) {
+                sendDrawingEvent(e.offsetX, e.offsetY, 'mousemove')
+            }
+        })
+
+        function mousemove(x, y) {
+            if (drawing) {
+                draw(x, y, true)
+            }
+        }
+
+        canvas.addEventListener('mouseup', (e) => {
+            sendDrawingEvent(e.offsetX, e.offsetY, 'mouseup')
+        })
+
+        function mouseup() {
+            drawing = false
+            ctx.beginPath()
+        }
+
+        canvas.addEventListener('mouseout', (e) => {
+            sendDrawingEvent(e.offsetX, e.offsetY, 'mouseout')
+        })
+
+        function mouseout() {
+            drawing = false
+        }
+
+        function draw(x, y, dragging) {
+            if (dragging) {
+                ctx.lineTo(x, y)
+                ctx.stroke()
+            } else {
+                ctx.moveTo(x, y)
+            }
+        }
+
+        function sendDrawingEvent(x, y, control) {
+            const message = JSON.stringify({ x, y, color: penColor.value, width: penWidth.value, control, type: 'paint'})
+            ws.send(message)
+        }
+
+        ws.onmessage = (event) => {
+            const msg = JSON.parse(event.data)
+            if (msg.type === 'paint') {
+                const { x, y, control, color, width} = msg
+
+                ctx.strokeStyle = color
+                ctx.lineWidth = width
+
+                console.log({ control })
+            if (control === 'mousedown') {
+                mousedown()
+            } else if (control === 'mouseup') {
+                mouseup()
+            } else if (control === 'mousemove') {
+                mousemove(x, y)
+            } else if (control === 'mouseout') {
+                mouseout()
+            }
+            }
+            if (msg.type === 'chat') {
+                const { id, username, text } = msg
+                const messageList = document.querySelector('.messages')
+                const li = document.createElement('li')
+                if (id === myId) {
+                    li.textContent = `(${username})自分:` + text
+                } else {
+                    li.textContent = `${username}` + ': ' + text
+                }
+                messageList.appendChild(li)
+            }
+            
+            if(msg.type === 'image') {
+                const { username, image } = msg
+                const messageList = document.querySelector('.messages')
+
+                const li = document.createElement('li')
+
+                li.textContent = username + ':'
+
+                const img = document.createElement('img')
+                img.src = img
+                img.width = 200
+
+                li.appendChild(document.createElement('br'))
+                li.appendChild(img)
+
+                messageList.appendChild(li)
+            }
+        }
+
+
+        const form = document.querySelector('.form')
+
+        form.onsubmit = function (e) {
+            e.preventDefault()
+            const input = document.querySelector('.input')
+            const text = input.value
+            ws.send(JSON.stringify({ id: myId, username: username, text, type: 'chat' }))
+            input.value = ''
+            input.focus()
+        }
+
+        ws.onerror = function (error) {
+            console.error('WebSocket Error: ', error)
+        }
+        }
+
+        main()
+    </script>
+    </body>
+</html>
